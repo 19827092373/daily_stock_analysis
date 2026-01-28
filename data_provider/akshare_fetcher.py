@@ -82,6 +82,9 @@ _etf_realtime_cache: Dict[str, Any] = {
     'ttl': 1200  # 20分钟缓存有效期
 }
 
+# 股票名称缓存（避免重复查询）
+_stock_name_cache: Dict[str, str] = {}
+
 
 def _is_etf_code(stock_code: str) -> bool:
     """
@@ -1076,8 +1079,81 @@ class AkshareFetcher(BaseFetcher):
         
         # 获取筹码分布
         result['chip_distribution'] = self.get_chip_distribution(stock_code)
-        
+
         return result
+
+    def get_stock_name(self, stock_code: str) -> Optional[str]:
+        """
+        获取股票/基金名称（轻量级查询）
+
+        策略：
+        1. 优先使用缓存
+        2. 根据代码类型调用不同的API
+        3. 失败则返回 None
+
+        Args:
+            stock_code: 股票/基金代码
+
+        Returns:
+            股票名称字符串，失败返回 None
+        """
+        # 检查缓存
+        if stock_code in _stock_name_cache:
+            logger.debug(f"[名称缓存命中] {stock_code} -> {_stock_name_cache[stock_code]}")
+            return _stock_name_cache[stock_code]
+
+        try:
+            import akshare as ak
+
+            # 防封禁策略
+            self._set_random_user_agent()
+            self._enforce_rate_limit()
+
+            stock_name = None
+
+            # 根据代码类型选择查询方法
+            if _is_hk_code(stock_code):
+                # 港股名称查询
+                logger.info(f"[API调用] ak.stock_hk_spot_em() 查询港股名称 {stock_code}")
+                code = stock_code.lower().replace('hk', '').zfill(5)
+                df = ak.stock_hk_spot_em()
+                row = df[df['代码'] == code]
+                if not row.empty:
+                    stock_name = str(row.iloc[0].get('名称', ''))
+
+            elif _is_etf_code(stock_code):
+                # ETF 名称查询
+                logger.info(f"[API调用] ak.fund_etf_spot_em() 查询ETF名称 {stock_code}")
+                df = ak.fund_etf_spot_em()
+                row = df[df['代码'] == stock_code]
+                if not row.empty:
+                    stock_name = str(row.iloc[0].get('名称', ''))
+
+            elif _is_us_code(stock_code):
+                # 美股暂不支持名称查询
+                logger.debug(f"[跳过] 美股代码 {stock_code} 暂不支持名称查询")
+                return None
+
+            else:
+                # A股名称查询（使用轻量级API）
+                logger.info(f"[API调用] ak.stock_info_a_code_name() 查询A股名称 {stock_code}")
+                df = ak.stock_info_a_code_name()
+                row = df[df['code'] == stock_code]
+                if not row.empty:
+                    stock_name = str(row.iloc[0].get('name', ''))
+
+            # 缓存结果
+            if stock_name:
+                _stock_name_cache[stock_code] = stock_name
+                logger.info(f"[名称查询成功] {stock_code} -> {stock_name}")
+                return stock_name
+            else:
+                logger.warning(f"[名称查询失败] 未找到 {stock_code} 的名称")
+                return None
+
+        except Exception as e:
+            logger.error(f"[名称查询异常] {stock_code}: {e}")
+            return None
 
 
 if __name__ == "__main__":

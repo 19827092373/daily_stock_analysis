@@ -155,9 +155,23 @@ class StockAnalysisPipeline:
             AnalysisResult 或 None（如果分析失败）
         """
         try:
-            # 获取股票名称（优先从实时行情获取真实名称）
+            # 获取股票名称（多层兜底策略）
+            # 1. 优先从 STOCK_NAME_MAP 映射表获取
             stock_name = STOCK_NAME_MAP.get(code, '')
-            
+
+            # 2. 如果映射表没有，尝试通过 AkShare 查询
+            if not stock_name:
+                try:
+                    # 使用 AkshareFetcher 的名称查询功能
+                    from data_provider.akshare_fetcher import AkshareFetcher
+                    akshare_fetcher = AkshareFetcher()
+                    queried_name = akshare_fetcher.get_stock_name(code)
+                    if queried_name:
+                        stock_name = queried_name
+                        logger.info(f"[{code}] 通过查询获取股票名称: {stock_name}")
+                except Exception as e:
+                    logger.debug(f"[{code}] 名称查询失败: {e}")
+
             # Step 1: 获取实时行情（量比、换手率等）- 使用统一入口，自动故障切换
             realtime_quote = None
             try:
